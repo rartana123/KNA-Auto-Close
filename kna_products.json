@@ -3,11 +3,11 @@
     {
       "id": "kna-reg-chrome",
       "name": "KNA Reg Account (Chrome Edition)",
-      "version": "1.0.1",
-      "size_text": "~85 MB",
-      "changelog": "Auto Reg Novery/Full, Verify Novery (YSHshop/GrizzlySms), Active & Upload, Device Spoofer + Fake GPS.",
-      "download_url": "https://github.com/rartana123/KNA-Reg-V1.0.2/releases/download/V1.0.2/KNA.Reg.Account.V1.0.2.zip",
-      "filename": "KNA_Reg_Account_Setup.exe",
+      "version": "1.0.3",
+      "size_text": "93.8 MB",
+      "changelog": "Auto Reg Novery/Full, Verify Novery (YSHshop/GrizzlySms/Farmreel....), Active & Upload, Device Spoofer + Fake GPS.",
+      "download_url": "https://github.com/rartana123/KNA-Reg-V1.0.3/releases/download/V1.0.3/KNA.Reg.Account.V1.0.3.zip",
+      "filename": "KNA.Reg.Account.V1.0.3.zip",
       "requires_license": true
     },
     {
