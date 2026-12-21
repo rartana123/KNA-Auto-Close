@@ -22,6 +22,7 @@ from urllib.request import Request, urlopen
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "bakong_config.json"
+PRODUCTS_JSON_PATH = BASE_DIR / "kna_products.json"
 DB_PATH = Path(os.environ.get("BAKONG_DB_PATH", "").strip() or (BASE_DIR / "bakong_orders.db"))
 
 DEFAULT_ACCOUNT_ID = "ouch_putthearak@bkrt"
@@ -102,11 +103,16 @@ def init_db(db_path: Path = DB_PATH) -> None:
                     status TEXT NOT NULL,
                     license_key TEXT DEFAULT '',
                     bakong_tx_hash TEXT DEFAULT '',
+                    extend_from_exp TEXT DEFAULT '',
                     created_at TEXT NOT NULL,
                     paid_at TEXT DEFAULT ''
                 )
                 """
             )
+            try:
+                conn.execute("ALTER TABLE orders ADD COLUMN extend_from_exp TEXT DEFAULT ''")
+            except sqlite3.OperationalError:
+                pass
             conn.commit()
         finally:
             conn.close()
@@ -139,11 +145,31 @@ def generate_bakong_khqr(
     expire_minutes: int = 15,
 ) -> tuple[str, str]:
     """Generate a dynamic Bakong KHQR (KHR) payload and its MD5 hash."""
+    try:
+        from bakong_khqr import KHQR  # type: ignore
+
+        khqr = KHQR("kna-tool")
+        full_qr = khqr.create_qr(
+            bank_account=bakong_account_id.strip(),
+            merchant_name=merchant_name.strip()[:25],
+            merchant_city=merchant_city.strip()[:15],
+            amount=int(amount_khr),
+            currency="KHR",
+            store_label="KNA-Tool",
+            phone_number="",
+            bill_number=bill_number[:25],
+            terminal_label="KNA-Tool",
+            static=False,
+        )
+        return full_qr, hashlib.md5(full_qr.encode("utf-8")).hexdigest()
+    except Exception:
+        pass
+
     now_ms = int(time.time() * 1000)
     exp_ms = now_ms + (expire_minutes * 60 * 1000)
 
     tag29 = _tlv("00", bakong_account_id.strip())
-    tag62 = _tlv("01", bill_number[:25]) + _tlv("07", "KNA-Tool")
+    tag62 = _tlv("03", "KNA-Tool") + _tlv("01", bill_number[:25]) + _tlv("07", "KNA-Tool")
     tag99 = _tlv("00", str(now_ms)) + _tlv("01", str(exp_ms))
 
     body = "".join(
@@ -167,13 +193,40 @@ def generate_bakong_khqr(
     return full_qr, md5_hash
 
 
-def issue_license_key(plan_id: str, hwid: str, hmac_secret: str) -> str:
+def issue_license_key(plan_id: str, hwid: str, hmac_secret: str, extend_from_exp: str = "") -> str:
     days = PLAN_DAYS.get(plan_id, 30)
-    exp = (datetime.now(timezone.utc) + timedelta(days=days)).strftime("%Y%m%d")
+    base_date = datetime.now(timezone.utc).date()
+    ext_clean = (extend_from_exp or "").strip()
+    if len(ext_clean) == 8 and ext_clean.isdigit():
+        try:
+            ext_date = datetime.strptime(ext_clean, "%Y%m%d").date()
+            if ext_date > base_date:
+                base_date = ext_date
+        except ValueError:
+            pass
+    exp = (base_date + timedelta(days=days)).strftime("%Y%m%d")
     plan_tag = plan_id.upper().replace("_", "")
     msg = f"KNA|{plan_tag}|{hwid}|{exp}".encode("utf-8")
     sig = hmac.new(hmac_secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()[:10].upper()
     return f"KNA-{plan_tag}-{exp}-{sig}"
+
+
+def verify_license_key(key: str, hwid: str, hmac_secret: str) -> tuple[bool, str, str, str]:
+    """Verify HMAC signature and expiry for a paid KNA license key."""
+    parts = (key or "").strip().upper().split("-")
+    if len(parts) != 4 or parts[0] != "KNA":
+        return False, "INVALID", "", "Invalid license key format."
+    _, plan_tag, exp, sig = parts
+    if len(exp) != 8 or not exp.isdigit():
+        return False, "INVALID", "", "Invalid expiration date in license key."
+    msg = f"KNA|{plan_tag}|{hwid.strip().upper()}|{exp}".encode("utf-8")
+    expected_sig = hmac.new(hmac_secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()[:10].upper()
+    if not hmac.compare_digest(sig, expected_sig):
+        return False, "INVALID", exp, "License key does not match this PC (HWID mismatch or invalid key)."
+    today_str = datetime.now(timezone.utc).strftime("%Y%m%d")
+    if today_str > exp:
+        return False, "EXPIRED", exp, "License key has expired. Please renew."
+    return True, "ACTIVE", exp, f"License active ({plan_tag}, expires {exp})."
 
 
 def check_bakong_md5(md5_hash: str, bakong_token: str) -> tuple[bool, str, str]:
@@ -310,7 +363,7 @@ class BakongRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
-        if parsed.path != "/api/khqr/create":
+        if parsed.path not in ("/api/khqr/create", "/api/license/verify"):
             self._send_json(404, {"error": "Not found"})
             return
 
@@ -322,9 +375,18 @@ class BakongRequestHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "Invalid JSON"})
             return
 
+        if parsed.path == "/api/license/verify":
+            cfg = self.server.app_cfg  # type: ignore[attr-defined]
+            key = str(data.get("key") or "").strip()
+            hwid = str(data.get("hwid") or "").strip().upper()
+            valid, status, exp, msg = verify_license_key(key, hwid, cfg["license_hmac_secret"])
+            self._send_json(200, {"valid": valid, "status": status, "exp": exp, "message": msg})
+            return
+
         plan_id = str(data.get("plan_id") or "").strip()
         amount_khr = int(data.get("amount_khr") or 0)
         hwid = str(data.get("hwid") or "").strip()
+        extend_from_exp = str(data.get("extend_from_exp") or "").strip()
         if not plan_id or amount_khr <= 0 or not hwid:
             self._send_json(400, {"error": "plan_id, amount_khr, and hwid are required"})
             return
@@ -345,9 +407,9 @@ class BakongRequestHandler(BaseHTTPRequestHandler):
             conn = sqlite3.connect(db_path)
             try:
                 conn.execute(
-                    "INSERT INTO orders (order_id, plan_id, amount_khr, hwid, qr_payload, md5_hash, status, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?)",
-                    (order_id, plan_id, amount_khr, hwid, qr_payload, md5_hash, now_iso),
+                    "INSERT INTO orders (order_id, plan_id, amount_khr, hwid, qr_payload, md5_hash, status, extend_from_exp, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)",
+                    (order_id, plan_id, amount_khr, hwid, qr_payload, md5_hash, extend_from_exp, now_iso),
                 )
                 conn.commit()
             finally:
@@ -371,6 +433,18 @@ class BakongRequestHandler(BaseHTTPRequestHandler):
 
         if parsed.path in ("/", "/health"):
             self._send_json(200, {"ok": True, "service": "kna-bakong-api"})
+            return
+
+        if parsed.path == "/api/products":
+            try:
+                if PRODUCTS_JSON_PATH.is_file():
+                    data = json.loads(PRODUCTS_JSON_PATH.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        self._send_json(200, data)
+                        return
+            except (OSError, ValueError):
+                pass
+            self._send_json(200, {"products": []})
             return
 
         if parsed.path == "/api/khqr/status":
@@ -404,7 +478,8 @@ class BakongRequestHandler(BaseHTTPRequestHandler):
 
             paid, tx_hash, msg = self.server.md5_checker(row["md5_hash"], cfg.get("bakong_token", ""))  # type: ignore[attr-defined]
             if paid:
-                license_key = issue_license_key(row["plan_id"], row["hwid"], cfg["license_hmac_secret"])
+                ext_exp = str(row["extend_from_exp"] or "") if "extend_from_exp" in row.keys() else ""
+                license_key = issue_license_key(row["plan_id"], row["hwid"], cfg["license_hmac_secret"], extend_from_exp=ext_exp)
                 paid_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
                 with _DB_LOCK:
                     conn = sqlite3.connect(db_path)
@@ -428,6 +503,20 @@ class BakongRequestHandler(BaseHTTPRequestHandler):
                 return
 
             self._send_json(200, {"status": "PENDING", "license_key": "", "message": msg})
+            return
+
+        if parsed.path == "/api/admin/generate-key":
+            if not self._is_admin(qs):
+                self._send_json(403, {"error": "Forbidden (Admin only)"})
+                return
+            plan_id = (qs.get("plan_id", ["month_1"])[0] or "month_1").strip()
+            hwid = (qs.get("hwid", [""])[0] or "").strip().upper()
+            if not hwid:
+                self._send_json(400, {"error": "hwid is required"})
+                return
+            cfg = self.server.app_cfg  # type: ignore[attr-defined]
+            gen_key = issue_license_key(plan_id, hwid, cfg["license_hmac_secret"])
+            self._send_json(200, {"plan_id": plan_id, "hwid": hwid, "license_key": gen_key})
             return
 
         if parsed.path == "/api/admin/summary":
