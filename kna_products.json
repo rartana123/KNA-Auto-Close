@@ -11,6 +11,16 @@
       "requires_license": true
     },
     {
+      "id": "kna-cookie-extension",
+      "name": "KNA Cookie Fb Extension",
+      "version": "1.0.0",
+      "size_text": "37.1 KB",
+      "changelog": "Get cookie,.json file to KNA Reg Fast and Easy",
+      "download_url": "https://github.com/rartana123/KNA-Cookie-FB-Extension/releases/download/v1.0.0/KNA.Cookie.FB.Extension.zip",
+      "filename": "KNA.Cookie.FB.Extension.zip",
+      "requires_license": false
+    },
+    {
       "id": "kna-auto-close",
       "name": "KNA Auto Close",
       "version": "1.0.0",
