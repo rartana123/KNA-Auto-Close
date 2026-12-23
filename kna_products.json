@@ -11,6 +11,16 @@
       "requires_license": true
     },
     {
+      "id": "kna-farm",
+      "name": "KNA Farm",
+      "version": "1.0.7",
+      "size_text": "98 MB",
+      "changelog": "Smart Management Control LD/Phone, Save Time, Work Smarter.",
+      "download_url": "https://github.com/rartana123/KNA-Farm-V1.0.7/releases/download/V1.0.7/KNA.Farm.V1.0.7.zip",
+      "filename": "KNA.Farm.V1.0.7.zip",
+      "requires_license": true
+    },
+    {
       "id": "kna-cookie-extension",
       "name": "KNA Cookie Fb Extension",
       "version": "1.0.0",
