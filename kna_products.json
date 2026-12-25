@@ -21,6 +21,16 @@
       "requires_license": true
     },
     {
+      "id": "kna-video-editor",
+      "name": "KNA Video Editor V1",
+      "version": "1",
+      "size_text": "274 MB",
+      "changelog": "KNA Video Editor is an all-in-one powered video editing software designed for content creators, YouTubers, Facebook creators, TikTokers, and digital marketers.",
+      "download_url": "https://github.com/rartana123/KNA-Video-Editor-V1/releases/download/V1/KNA.Video.Editor.V1.exe",
+      "filename": "KNA.Video.Editor.V1.exe",
+      "requires_license": true
+    },
+    {
       "id": "kna-cookie-extension",
       "name": "KNA Cookie Fb Extension",
       "version": "1.0.0",
