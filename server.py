@@ -113,6 +113,45 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 conn.execute("ALTER TABLE orders ADD COLUMN extend_from_exp TEXT DEFAULT ''")
             except sqlite3.OperationalError:
                 pass
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS trials (
+                    hwid TEXT PRIMARY KEY,
+                    exp TEXT NOT NULL,
+                    license_key TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS active_devices (
+                    hwid TEXT PRIMARY KEY,
+                    license_mode TEXT NOT NULL DEFAULT 'unlicensed',
+                    app_version TEXT NOT NULL DEFAULT '',
+                    first_seen TEXT NOT NULL,
+                    last_seen TEXT NOT NULL
+                )
+                """
+            )
+            # Backfill legacy users from existing PAID orders and Trial activations (keep live heartbeats intact)
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO active_devices (hwid, license_mode, app_version, first_seen, last_seen)
+                SELECT UPPER(TRIM(hwid)), 'key', 'legacy', MIN(COALESCE(NULLIF(paid_at, ''), created_at)), MAX(COALESCE(NULLIF(paid_at, ''), created_at))
+                FROM orders
+                WHERE status = 'PAID' AND TRIM(hwid) != ''
+                GROUP BY UPPER(TRIM(hwid))
+                """
+            )
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO active_devices (hwid, license_mode, app_version, first_seen, last_seen)
+                SELECT UPPER(TRIM(hwid)), 'trial', 'legacy', created_at, created_at
+                FROM trials
+                WHERE TRIM(hwid) != ''
+                """
+            )
             conn.commit()
         finally:
             conn.close()
@@ -281,6 +320,26 @@ def get_admin_summary(db_path: Path = DB_PATH) -> dict[str, object]:
                 "SELECT order_id, plan_id, amount_khr, hwid, license_key, paid_at "
                 "FROM orders WHERE status = 'PAID' ORDER BY paid_at DESC LIMIT 50"
             ).fetchall()
+
+            online_cutoff = (datetime.now(timezone.utc) - timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S")
+            row_users = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_users,
+                    SUM(CASE WHEN last_seen >= ? THEN 1 ELSE 0 END) AS online_now,
+                    SUM(CASE WHEN last_seen LIKE ? THEN 1 ELSE 0 END) AS active_today,
+                    SUM(CASE WHEN license_mode = 'key' THEN 1 ELSE 0 END) AS key_users,
+                    SUM(CASE WHEN license_mode = 'key' AND last_seen >= ? THEN 1 ELSE 0 END) AS online_key,
+                    SUM(CASE WHEN license_mode = 'trial' THEN 1 ELSE 0 END) AS trial_users,
+                    SUM(CASE WHEN license_mode = 'trial' AND last_seen >= ? THEN 1 ELSE 0 END) AS online_trial,
+                    SUM(CASE WHEN license_mode = 'nokey' THEN 1 ELSE 0 END) AS nokey_users
+                FROM active_devices
+                """,
+                (online_cutoff, f"{today_prefix}%", online_cutoff, online_cutoff),
+            ).fetchone()
+            ver_rows = conn.execute(
+                "SELECT app_version, COUNT(*) AS cnt FROM active_devices GROUP BY app_version ORDER BY cnt DESC"
+            ).fetchall()
         finally:
             conn.close()
 
@@ -290,6 +349,18 @@ def get_admin_summary(db_path: Path = DB_PATH) -> dict[str, object]:
         "total_revenue_khr": int(row_tot["total_khr"] if row_tot else 0),
         "today_paid_orders": int(row_today["cnt"] if row_today else 0),
         "today_revenue_khr": int(row_today["total_khr"] if row_today else 0),
+        "total_users": int((row_users["total_users"] if row_users else 0) or 0),
+        "online_now_users": int((row_users["online_now"] if row_users else 0) or 0),
+        "active_today_users": int((row_users["active_today"] if row_users else 0) or 0),
+        "active_key_users": int((row_users["key_users"] if row_users else 0) or 0),
+        "online_key_users": int((row_users["online_key"] if row_users else 0) or 0),
+        "active_trial_users": int((row_users["trial_users"] if row_users else 0) or 0),
+        "online_trial_users": int((row_users["online_trial"] if row_users else 0) or 0),
+        "nokey_users": int((row_users["nokey_users"] if row_users else 0) or 0),
+        "by_version": [
+            {"version": r["app_version"] or "unknown", "count": int(r["cnt"])}
+            for r in ver_rows
+        ],
         "by_plan": [
             {"plan_id": r["plan_id"], "count": int(r["cnt"]), "total_khr": int(r["total_khr"])}
             for r in by_plan_rows
@@ -301,6 +372,11 @@ def get_admin_summary(db_path: Path = DB_PATH) -> dict[str, object]:
 def render_admin_html(summary: dict[str, object]) -> str:
     total_khr = f"{int(summary['total_revenue_khr']):,} ៛"
     today_khr = f"{int(summary['today_revenue_khr']):,} ៛"
+    ver_badges = " ".join(
+        f"<span style='background:#18263b;padding:4px 10px;border-radius:999px;font-size:12px;margin-right:6px'>"
+        f"{v['version']}: <b>{v['count']}</b></span>"
+        for v in summary.get("by_version", [])  # type: ignore[union-attr]
+    ) or "<span style='color:#94a3b8'>No heartbeat data yet</span>"
     rows_html = "".join(
         f"<tr><td>{o['paid_at']}</td><td>{o['order_id']}</td><td>{o['plan_id']}</td>"
         f"<td>{int(o['amount_khr']):,} ៛</td><td>{o['hwid']}</td><td><code>{o['license_key']}</code></td></tr>"
@@ -309,18 +385,26 @@ def render_admin_html(summary: dict[str, object]) -> str:
 
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
-<title>KNA Admin — Bakong Revenue Dashboard</title>
+<title>KNA Admin — Bakong Revenue & Users Dashboard</title>
 <style>
   body {{ font-family: Segoe UI, sans-serif; background: #0d1420; color: #f1f5f9; margin: 28px; }}
-  .cards {{ display: flex; gap: 16px; margin-bottom: 24px; flex-wrap: wrap; }}
-  .card {{ background: #131e2e; border: 1px solid #23324a; border-radius: 12px; padding: 18px 22px; min-width: 220px; }}
+  .cards {{ display: flex; gap: 16px; margin-bottom: 18px; flex-wrap: wrap; }}
+  .card {{ background: #131e2e; border: 1px solid #23324a; border-radius: 12px; padding: 18px 22px; min-width: 210px; }}
   .label {{ color: #94a3b8; font-size: 13px; }}
+  .sub {{ color: #94a3b8; font-size: 12px; margin-top: 4px; }}
   .val {{ font-size: 28px; font-weight: 700; color: #22c55e; margin-top: 6px; }}
   table {{ width: 100%; border-collapse: collapse; background: #131e2e; border-radius: 10px; overflow: hidden; }}
   th, td {{ padding: 10px 12px; border-bottom: 1px solid #1e293b; text-align: left; font-size: 13px; }}
   th {{ background: #18263b; color: #cbd5e1; }}
 </style></head><body>
-<h2>KNA Tool — Admin Bakong Revenue (Private)</h2>
+<h2>KNA Tool — Admin Private Dashboard</h2>
+<div class="cards">
+  <div class="card"><div class="label">Total Tool Users (PCs)</div><div class="val" style="color:#a78bfa">{summary.get('total_users', 0)}</div><div class="sub">Today: {summary.get('active_today_users', 0)} • Online (10m): {summary.get('online_now_users', 0)}</div></div>
+  <div class="card"><div class="label">Using License Key</div><div class="val" style="color:#22c55e">{summary.get('active_key_users', 0)}</div><div class="sub">Online now: {summary.get('online_key_users', 0)}</div></div>
+  <div class="card"><div class="label">Using Free Trial</div><div class="val" style="color:#f59e0b">{summary.get('active_trial_users', 0)}</div><div class="sub">Online now: {summary.get('online_trial_users', 0)}</div></div>
+  <div class="card"><div class="label">No Key / Admin</div><div class="val" style="color:#94a3b8">{summary.get('nokey_users', 0)}</div><div class="sub">&nbsp;</div></div>
+</div>
+<div style="margin-bottom:22px">{ver_badges}</div>
 <div class="cards">
   <div class="card"><div class="label">Total Revenue (KHR)</div><div class="val">{total_khr}</div></div>
   <div class="card"><div class="label">Total Paid Orders</div><div class="val" style="color:#38bdf8">{summary['total_paid_orders']}</div></div>
@@ -363,7 +447,7 @@ class BakongRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
-        if parsed.path not in ("/api/khqr/create", "/api/license/verify"):
+        if parsed.path not in ("/api/khqr/create", "/api/license/verify", "/api/trial/activate", "/api/heartbeat"):
             self._send_json(404, {"error": "Not found"})
             return
 
@@ -373,6 +457,74 @@ class BakongRequestHandler(BaseHTTPRequestHandler):
             data = json.loads(raw) if raw else {}
         except (ValueError, OSError):
             self._send_json(400, {"error": "Invalid JSON"})
+            return
+
+        if parsed.path == "/api/heartbeat":
+            hwid = str(data.get("hwid") or "").strip().upper()
+            if not hwid:
+                self._send_json(400, {"ok": False})
+                return
+            lic_mode = str(data.get("license_mode") or "unlicensed").strip().lower()
+            if lic_mode not in ("key", "trial", "nokey", "unlicensed"):
+                lic_mode = "unlicensed"
+            app_ver = str(data.get("app_version") or "").strip()[:32]
+            now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            db_path = self.server.db_path  # type: ignore[attr-defined]
+            with _DB_LOCK:
+                conn = sqlite3.connect(db_path)
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO active_devices (hwid, license_mode, app_version, first_seen, last_seen)
+                        VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT(hwid) DO UPDATE SET
+                            license_mode = excluded.license_mode,
+                            app_version = excluded.app_version,
+                            last_seen = excluded.last_seen
+                        """,
+                        (hwid, lic_mode, app_ver, now_iso, now_iso),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+            self._send_json(200, {"ok": True})
+            return
+
+        if parsed.path == "/api/trial/activate":
+            hwid = str(data.get("hwid") or "").strip().upper()
+            if not hwid:
+                self._send_json(400, {"ok": False, "message": "hwid is required"})
+                return
+            db_path = self.server.db_path  # type: ignore[attr-defined]
+            with _DB_LOCK:
+                conn = sqlite3.connect(db_path)
+                conn.row_factory = sqlite3.Row
+                try:
+                    row = conn.execute("SELECT exp, license_key FROM trials WHERE hwid = ?", (hwid,)).fetchone()
+                    if row is not None:
+                        self._send_json(
+                            200,
+                            {
+                                "ok": False,
+                                "already_claimed": True,
+                                "exp": row["exp"],
+                                "key": row["license_key"],
+                                "message": "Free Trial (3 Days) was already claimed on this PC.",
+                            },
+                        )
+                        return
+                    exp = (datetime.now(timezone.utc) + timedelta(days=3)).strftime("%Y%m%d")
+                    sig = hashlib.sha256(f"KNA-TRIAL|{hwid}|{exp}".encode("utf-8")).hexdigest()[:8].upper()
+                    key = f"KNA-TRIAL3D-{exp}-{sig}"
+                    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+                    conn.execute(
+                        "INSERT INTO trials (hwid, exp, license_key, created_at) VALUES (?, ?, ?, ?)",
+                        (hwid, exp, key, now_iso),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+            self._send_json(200, {"ok": True, "already_claimed": False, "exp": exp, "key": key})
             return
 
         if parsed.path == "/api/license/verify":
