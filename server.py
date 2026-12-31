@@ -87,9 +87,53 @@ def load_or_init_config() -> dict[str, str]:
     return cfg
 
 
+def _translate_pg_sql(sql: str) -> str:
+    """Translate SQLite-style placeholders/INSERT OR IGNORE into PostgreSQL syntax."""
+    out = sql.replace("?", "%s")
+    if "INSERT OR IGNORE INTO active_devices" in out:
+        out = out.replace("INSERT OR IGNORE INTO active_devices", "INSERT INTO active_devices")
+        out = out.rstrip().rstrip(";") + " ON CONFLICT (hwid) DO NOTHING"
+    return out
+
+
+class _PgCompatConn:
+    """Minimal sqlite3.Connection-compatible wrapper over psycopg2 RealDictCursor."""
+
+    def __init__(self, pg_conn, cursor_cls) -> None:
+        self._conn = pg_conn
+        self._cursor_cls = cursor_cls
+        self.row_factory = None
+
+    def execute(self, sql: str, params: tuple = ()):
+        cur = self._conn.cursor(cursor_factory=self._cursor_cls)
+        cur.execute(_translate_pg_sql(sql), params)
+        return cur
+
+    def commit(self) -> None:
+        self._conn.commit()
+
+    def rollback(self) -> None:
+        self._conn.rollback()
+
+    def close(self) -> None:
+        self._conn.close()
+
+
+def _connect_db(db_path: Path = DB_PATH):
+    """Connect to PostgreSQL when DATABASE_URL is set, otherwise local SQLite."""
+    db_url = os.environ.get("DATABASE_URL", "").strip()
+    if db_url.startswith(("postgres://", "postgresql://")):
+        import psycopg2
+        from psycopg2.extras import RealDictCursor
+
+        pg_conn = psycopg2.connect(db_url)
+        return _PgCompatConn(pg_conn, RealDictCursor)
+    return sqlite3.connect(db_path)
+
+
 def init_db(db_path: Path = DB_PATH) -> None:
     with _DB_LOCK:
-        conn = sqlite3.connect(db_path)
+        conn = _connect_db(db_path)
         try:
             conn.execute(
                 """
@@ -110,9 +154,15 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 """
             )
             try:
-                conn.execute("ALTER TABLE orders ADD COLUMN extend_from_exp TEXT DEFAULT ''")
-            except sqlite3.OperationalError:
-                pass
+                if isinstance(conn, _PgCompatConn):
+                    conn.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS extend_from_exp TEXT DEFAULT ''")
+                else:
+                    conn.execute("ALTER TABLE orders ADD COLUMN extend_from_exp TEXT DEFAULT ''")
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS trials (
@@ -301,7 +351,7 @@ def get_admin_summary(db_path: Path = DB_PATH) -> dict[str, object]:
     """Return total KHR revenue and paid order statistics (Admin only)."""
     today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     with _DB_LOCK:
-        conn = sqlite3.connect(db_path)
+        conn = _connect_db(db_path)
         conn.row_factory = sqlite3.Row
         try:
             row_tot = conn.execute(
@@ -506,7 +556,7 @@ class BakongRequestHandler(BaseHTTPRequestHandler):
             now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
             db_path = self.server.db_path  # type: ignore[attr-defined]
             with _DB_LOCK:
-                conn = sqlite3.connect(db_path)
+                conn = _connect_db(db_path)
                 try:
                     conn.execute(
                         """
@@ -532,7 +582,7 @@ class BakongRequestHandler(BaseHTTPRequestHandler):
                 return
             db_path = self.server.db_path  # type: ignore[attr-defined]
             with _DB_LOCK:
-                conn = sqlite3.connect(db_path)
+                conn = _connect_db(db_path)
                 conn.row_factory = sqlite3.Row
                 try:
                     row = conn.execute("SELECT exp, license_key FROM trials WHERE hwid = ?", (hwid,)).fetchone()
@@ -591,7 +641,7 @@ class BakongRequestHandler(BaseHTTPRequestHandler):
 
         db_path = self.server.db_path  # type: ignore[attr-defined]
         with _DB_LOCK:
-            conn = sqlite3.connect(db_path)
+            conn = _connect_db(db_path)
             try:
                 conn.execute(
                     "INSERT INTO orders (order_id, plan_id, amount_khr, hwid, qr_payload, md5_hash, status, extend_from_exp, created_at) "
@@ -641,7 +691,7 @@ class BakongRequestHandler(BaseHTTPRequestHandler):
                 return
 
             with _DB_LOCK:
-                conn = sqlite3.connect(db_path)
+                conn = _connect_db(db_path)
                 conn.row_factory = sqlite3.Row
                 try:
                     row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (order_id,)).fetchone()
@@ -669,7 +719,7 @@ class BakongRequestHandler(BaseHTTPRequestHandler):
                 license_key = issue_license_key(row["plan_id"], row["hwid"], cfg["license_hmac_secret"], extend_from_exp=ext_exp)
                 paid_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
                 with _DB_LOCK:
-                    conn = sqlite3.connect(db_path)
+                    conn = _connect_db(db_path)
                     try:
                         conn.execute(
                             "UPDATE orders SET status = 'PAID', license_key = ?, bakong_tx_hash = ?, paid_at = ? "
