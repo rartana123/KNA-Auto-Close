@@ -393,6 +393,10 @@ def render_admin_html(summary: dict[str, object]) -> str:
   .label {{ color: #94a3b8; font-size: 13px; }}
   .sub {{ color: #94a3b8; font-size: 12px; margin-top: 4px; }}
   .val {{ font-size: 28px; font-weight: 700; color: #22c55e; margin-top: 6px; }}
+  .issue-box {{ background: #131e2e; border: 1px solid #23324a; border-radius: 12px; padding: 16px 20px; margin-bottom: 22px; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }}
+  .issue-box input, .issue-box select {{ background: #0d1420; color: #f1f5f9; border: 1px solid #334155; border-radius: 8px; padding: 8px 12px; font-size: 13px; }}
+  .issue-box button {{ background: #2563eb; color: #fff; border: none; border-radius: 8px; padding: 8px 16px; font-size: 13px; font-weight: 600; cursor: pointer; }}
+  .issue-box button:hover {{ background: #1d4ed8; }}
   table {{ width: 100%; border-collapse: collapse; background: #131e2e; border-radius: 10px; overflow: hidden; }}
   th, td {{ padding: 10px 12px; border-bottom: 1px solid #1e293b; text-align: left; font-size: 13px; }}
   th {{ background: #18263b; color: #cbd5e1; }}
@@ -405,6 +409,37 @@ def render_admin_html(summary: dict[str, object]) -> str:
   <div class="card"><div class="label">No Key / Admin</div><div class="val" style="color:#94a3b8">{summary.get('nokey_users', 0)}</div><div class="sub">&nbsp;</div></div>
 </div>
 <div style="margin-bottom:22px">{ver_badges}</div>
+<div class="issue-box">
+  <strong style="font-size:14px;color:#38bdf8">Manual Issue Key:</strong>
+  <input id="mHwid" placeholder="Enter User HWID (e.g. C949C1B1D1C7A194)" style="min-width:240px;text-transform:uppercase" />
+  <select id="mPlan">
+    <option value="month_1">1 Month (30 Days)</option>
+    <option value="month_3">3 Months (90 Days)</option>
+    <option value="year_1">1 Year (365 Days)</option>
+    <option value="lifetime">Lifetime (Unlimited)</option>
+  </select>
+  <button type="button" onclick="issueKey()">Generate Key</button>
+  <input id="mOutKey" readonly placeholder="Generated key will appear here..." style="min-width:290px;color:#22c55e;font-family:monospace" />
+  <button type="button" style="background:#334155" onclick="copyKey()">Copy</button>
+</div>
+<script>
+async function issueKey() {{
+  const hwid = document.getElementById('mHwid').value.trim().toUpperCase();
+  const plan = document.getElementById('mPlan').value;
+  if (!hwid) {{ alert('Please enter HWID'); return; }}
+  const sec = new URLSearchParams(window.location.search).get('secret') || '';
+  const r = await fetch('/api/admin/generate-key?secret=' + encodeURIComponent(sec) + '&plan_id=' + encodeURIComponent(plan) + '&hwid=' + encodeURIComponent(hwid));
+  const d = await r.json();
+  if (d.license_key) {{ document.getElementById('mOutKey').value = d.license_key; }}
+  else {{ alert(d.error || 'Failed to generate key'); }}
+}}
+function copyKey() {{
+  const el = document.getElementById('mOutKey');
+  if (!el.value) return;
+  el.select();
+  navigator.clipboard.writeText(el.value);
+}}
+</script>
 <div class="cards">
   <div class="card"><div class="label">Total Revenue (KHR)</div><div class="val">{total_khr}</div></div>
   <div class="card"><div class="label">Total Paid Orders</div><div class="val" style="color:#38bdf8">{summary['total_paid_orders']}</div></div>
