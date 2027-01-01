@@ -11,6 +11,16 @@
       "requires_license": true
     },
     {
+      "id": "kna-downloader",
+      "name": "KNA Downloader",
+      "version": "1.0",
+      "size_text": "241 MB",
+      "changelog": "Download Video/image from multiple social media such as: IG, TT, YT and Pinterest.",
+      "download_url": "https://github.com/rartana123/KNA-Downloader-All-In-One/releases/download/v1.0/KNA_Downloader_v1.0_with_Extension.zip",
+      "filename": "KNA_Downloader_v1.0_with_Extension.zip",
+      "requires_license": true
+    },
+    {
       "id": "kna-farm",
       "name": "KNA Farm",
       "version": "1.0.7",
@@ -18,7 +28,7 @@
       "changelog": "Smart Management Control LD/Phone, Save Time, Work Smarter.",
       "download_url": "https://github.com/rartana123/KNA-Farm-V1.0.7/releases/download/V1.0.7/KNA.Farm.V1.0.7.zip",
       "filename": "KNA.Farm.V1.0.7.zip",
-      "requires_license": true
+      "requires_license": false
     },
     {
       "id": "kna-video-editor",
